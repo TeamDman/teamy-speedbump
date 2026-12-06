@@ -9,12 +9,13 @@ use super::speedbump_config_v1::SpeedbumpConfigV1;
 use super::speedbump_timestamp::SpeedbumpTimestamp;
 use eyre::Result;
 use eyre::bail;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
+use std::time::Instant;
 use teamy_cancellation::CancellationScope;
 
 /// Run the Windows ETW `Microsoft-Windows-Kernel-File` tripwire monitor until `cancellation` triggers.
@@ -39,13 +40,16 @@ pub fn run_etw_monitor(
 }
 
 #[cfg(windows)]
+const PID_DEBOUNCE_WINDOW: Duration = Duration::from_secs(5);
+
+#[cfg(windows)]
 struct MonitorRuntimeState {
     ramp_prefixes: Vec<String>,
     dos_device_map: Vec<(String, String)>,
     config: SpeedbumpConfigV1,
     incidents_path: PathBuf,
     self_pid: u32,
-    handled_pids: Mutex<HashSet<u32>>,
+    recent_pids: Mutex<HashMap<u32, Instant>>,
 }
 
 #[cfg(windows)]
@@ -71,12 +75,16 @@ impl MonitorRuntimeState {
             return;
         }
         {
-            let Ok(mut seen) = self.handled_pids.lock() else {
+            let Ok(mut recent) = self.recent_pids.lock() else {
                 return;
             };
-            if !seen.insert(pid) {
+            let now = Instant::now();
+            if let Some(&last_seen) = recent.get(&pid)
+                && now.duration_since(last_seen) < PID_DEBOUNCE_WINDOW
+            {
                 return;
             }
+            recent.insert(pid, now);
         }
 
         let details = inspect_process(pid);
@@ -305,7 +313,7 @@ fn run_etw_monitor_windows(
         config: config.clone(),
         incidents_path,
         self_pid: process::id(),
-        handled_pids: Mutex::new(HashSet::new()),
+        recent_pids: Mutex::new(HashMap::new()),
     });
 
     {
