@@ -60,10 +60,8 @@ pub fn open_incident_in_terminal(id: u64) -> Result<()> {
     {
         use std::env::current_exe;
         let exe = current_exe().wrap_err("failed to resolve current executable path")?;
-        let ps_cmd = format!(
-            "& '{}' incident show --id {id}; Write-Host ''; Write-Host 'Next: teamy-speedbump incident resume --pid <PID>  OR  incident kill --pid <PID>' -ForegroundColor Yellow",
-            exe.display()
-        );
+        // Avoid `;` in `wt.exe` arguments because Windows Terminal treats `;` as a subcommand delimiter.
+        let ps_cmd = format!("& '{}' incident show --id {id}", exe.display());
         // Prefer Windows Terminal (`wt.exe`) if available, falling back to `pwsh.exe`.
         let wt_attempt = Command::new("wt.exe")
             .args(["-w", "0", "nt", "pwsh.exe", "-NoExit", "-Command", &ps_cmd])
@@ -126,15 +124,13 @@ pub fn show_windows_toast(record: &IncidentRecord) -> Result<()> {
              [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)"
         );
 
+        // Use `CREATE_NO_WINDOW` (NOT `-WindowStyle Hidden`, which hides the caller's own console window!).
+        use std::os::windows::process::CommandExt;
+        use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
         let status = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                &ps_script,
-            ])
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
             .status()
             .wrap_err("failed to invoke powershell.exe for Windows Toast notification")?;
         if !status.success() {
