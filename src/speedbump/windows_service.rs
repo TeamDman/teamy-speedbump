@@ -29,6 +29,55 @@ pub struct ServiceOperationReport {
     pub binary_path: Option<String>,
 }
 
+/// Check whether the current process is running elevated as Administrator.
+#[must_use]
+pub fn is_elevated() -> bool {
+    #[cfg(windows)]
+    {
+        is_elevated_windows()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// If the current process is not elevated, relaunch the exact same command line via UAC (`runas`)
+/// and return `Ok(true)`. Returns `Ok(false)` if already running elevated.
+///
+/// # Errors
+/// Returns an error if UAC relaunch fails or is cancelled by the user.
+pub fn relaunch_elevated_if_needed() -> Result<bool> {
+    #[cfg(windows)]
+    {
+        if is_elevated_windows() {
+            return Ok(false);
+        }
+        relaunch_self_elevated_windows()?;
+        Ok(true)
+    }
+    #[cfg(not(windows))]
+    {
+        bail!("UAC elevation is only supported on Windows")
+    }
+}
+
+/// Stop the service if running, stage the freshly built binary to `Program Files`, reinstall, and restart.
+///
+/// # Errors
+/// Returns an error if SCM operations or binary staging fail.
+pub fn upgrade_service(
+    service_name: &str,
+    config_path: &Path,
+    incidents_path: &Path,
+) -> Result<ServiceOperationReport> {
+    let _ = stop_service(service_name);
+    // Give SCM a moment to release the executable handle before replacing it.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let _ = install_service(service_name, config_path, incidents_path, true)?;
+    start_service(service_name)
+}
+
 /// Install the Windows Service configured to auto-start at boot (`SERVICE_AUTO_START`),
 /// passing explicit `--config` and `--incidents` paths so `LocalSystem` and user commands share state.
 ///
@@ -579,4 +628,87 @@ fn stage_hardened_service_binary(current_exe: &Path) -> Result<PathBuf> {
         })?;
     }
     Ok(target_exe)
+}
+
+#[cfg(windows)]
+fn is_elevated_windows() -> bool {
+    use std::mem::size_of;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Security::GetTokenInformation;
+    use windows::Win32::Security::TOKEN_ELEVATION;
+    use windows::Win32::Security::TOKEN_QUERY;
+    use windows::Win32::Security::TokenElevation;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    use windows::Win32::System::Threading::OpenProcessToken;
+    use windows::core::Owned;
+
+    // SAFETY: `GetCurrentProcess` returns a pseudo-handle.
+    let process = unsafe { GetCurrentProcess() };
+    let mut raw_token = HANDLE::default();
+    // SAFETY: Opening current process token with `TOKEN_QUERY`.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut raw_token) }.is_err() {
+        return false;
+    }
+    // SAFETY: `raw_token` is an owned Win32 HANDLE returned by `OpenProcessToken`.
+    let token = unsafe { Owned::new(raw_token) };
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut returned: u32 = 0;
+    // SAFETY: `elevation` is sized to `size_of::<TOKEN_ELEVATION>()`.
+    let ok = unsafe {
+        GetTokenInformation(
+            *token,
+            TokenElevation,
+            Some((&raw mut elevation).cast()),
+            u32::try_from(size_of::<TOKEN_ELEVATION>()).unwrap_or(0),
+            &raw mut returned,
+        )
+    }
+    .is_ok();
+    ok && elevation.TokenIsElevated != 0
+}
+
+#[cfg(windows)]
+fn relaunch_self_elevated_windows() -> Result<()> {
+    use eyre::Context;
+    use std::env::args;
+    use std::env::current_exe;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::core::PCWSTR;
+
+    let exe = current_exe().wrap_err("failed to resolve current executable path")?;
+    let params: String = args()
+        .skip(1)
+        .map(|arg| {
+            if arg.contains(' ') || arg.contains('"') {
+                format!("\"{}\"", arg.replace('"', "\\\""))
+            } else {
+                arg
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let verb_w = to_wide_null("runas");
+    let exe_w = to_wide_null(&exe.to_string_lossy());
+    let params_w = to_wide_null(&params);
+
+    // SAFETY: `verb_w`, `exe_w`, and `params_w` are valid null-terminated UTF-16 strings.
+    let result = unsafe {
+        ShellExecuteW(
+            Some(HWND::default()),
+            PCWSTR(verb_w.as_ptr()),
+            PCWSTR(exe_w.as_ptr()),
+            PCWSTR(params_w.as_ptr()),
+            PCWSTR::null(),
+            windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD(1),
+        )
+    };
+    if (result.0 as isize) <= 32 {
+        eyre::bail!(
+            "UAC elevation via ShellExecuteW(\"runas\") failed or was cancelled (code {})",
+            result.0 as isize
+        );
+    }
+    Ok(())
 }
