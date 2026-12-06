@@ -1,7 +1,12 @@
+use super::etw_monitor::run_etw_monitor;
+use super::speedbump_config_v1::SpeedbumpConfigV1;
 use eyre::Result;
 #[cfg(not(windows))]
 use eyre::bail;
 use facet::Facet;
+use std::path::Path;
+use std::path::PathBuf;
+use teamy_cancellation::CancellationToken;
 
 /// High-level state of the `TeamySpeedbump` Windows Service.
 #[derive(Facet, Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,19 +29,45 @@ pub struct ServiceOperationReport {
     pub binary_path: Option<String>,
 }
 
-/// Install the Windows Service configured to auto-start at boot (`SERVICE_AUTO_START`).
+/// Install the Windows Service configured to auto-start at boot (`SERVICE_AUTO_START`),
+/// passing explicit `--config` and `--incidents` paths so `LocalSystem` and user commands share state.
 ///
 /// # Errors
 /// Returns an error if not elevated, SCM cannot be opened, or `CreateServiceW` fails.
-pub fn install_service(service_name: &str, force: bool) -> Result<ServiceOperationReport> {
+pub fn install_service(
+    service_name: &str,
+    config_path: &Path,
+    incidents_path: &Path,
+    force: bool,
+) -> Result<ServiceOperationReport> {
     #[cfg(windows)]
     {
-        install_service_windows(service_name, force)
+        install_service_windows(service_name, config_path, incidents_path, force)
     }
     #[cfg(not(windows))]
     {
-        let _ = (service_name, force);
+        let _ = (service_name, config_path, incidents_path, force);
         bail!("Windows Service management is only supported on Windows")
+    }
+}
+
+/// Run the ETW monitor under Windows Service Control Manager (`StartServiceCtrlDispatcherW`).
+///
+/// # Errors
+/// Returns an error if SCM dispatch fails or on non-Windows platforms.
+pub fn run_as_windows_service(
+    service_name: String,
+    config: SpeedbumpConfigV1,
+    incidents_path: PathBuf,
+) -> Result<()> {
+    #[cfg(windows)]
+    {
+        run_as_windows_service_windows(service_name, config, incidents_path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (service_name, config, incidents_path);
+        bail!("Windows Service runtime is only supported on Windows")
     }
 }
 
@@ -133,7 +164,12 @@ fn map_state(raw: u32) -> WindowsServiceStatus {
 }
 
 #[cfg(windows)]
-fn install_service_windows(service_name: &str, force: bool) -> Result<ServiceOperationReport> {
+fn install_service_windows(
+    service_name: &str,
+    config_path: &Path,
+    incidents_path: &Path,
+    force: bool,
+) -> Result<ServiceOperationReport> {
     use eyre::Context;
     use std::env::current_exe;
     use windows::Win32::System::Services::CloseServiceHandle;
@@ -152,7 +188,12 @@ fn install_service_windows(service_name: &str, force: bool) -> Result<ServiceOpe
     }
 
     let exe = current_exe().wrap_err("failed to resolve current executable path")?;
-    let bin_cmd = format!("\"{}\" watch --service", exe.display());
+    let bin_cmd = format!(
+        "\"{}\" watch --service --config \"{}\" --incidents \"{}\"",
+        exe.display(),
+        config_path.display(),
+        incidents_path.display()
+    );
     let name_w = to_wide_null(service_name);
     let display_w = to_wide_null("Teamy Speedbump Tripwire");
     let bin_w = to_wide_null(&bin_cmd);
@@ -335,4 +376,173 @@ fn query_service_status_windows(service_name: &str) -> Result<ServiceOperationRe
         status: map_state(status.dwCurrentState.0),
         binary_path: None,
     })
+}
+
+#[cfg(windows)]
+struct ActiveServiceContext {
+    service_name: String,
+    config: SpeedbumpConfigV1,
+    incidents_path: PathBuf,
+    cancel_token: CancellationToken,
+    status_handle_raw: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(windows)]
+static SERVICE_CTX: std::sync::Mutex<Option<std::sync::Arc<ActiveServiceContext>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(windows)]
+fn set_scm_state(
+    handle: windows::Win32::System::Services::SERVICE_STATUS_HANDLE,
+    state: windows::Win32::System::Services::SERVICE_STATUS_CURRENT_STATE,
+    controls_accepted: u32,
+) {
+    use windows::Win32::System::Services::SERVICE_STATUS;
+    use windows::Win32::System::Services::SERVICE_WIN32_OWN_PROCESS;
+    use windows::Win32::System::Services::SetServiceStatus;
+
+    let status = SERVICE_STATUS {
+        dwServiceType: SERVICE_WIN32_OWN_PROCESS,
+        dwCurrentState: state,
+        dwControlsAccepted: controls_accepted,
+        dwWin32ExitCode: 0,
+        dwServiceSpecificExitCode: 0,
+        dwCheckPoint: 0,
+        dwWaitHint: 0,
+    };
+    // SAFETY: `handle` is the valid `SERVICE_STATUS_HANDLE` registered with SCM.
+    let _ = unsafe { SetServiceStatus(handle, &raw const status) };
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn service_ctrl_handler(
+    control: u32,
+    _event_type: u32,
+    _event_data: *mut std::ffi::c_void,
+    _context: *mut std::ffi::c_void,
+) -> u32 {
+    use windows::Win32::Foundation::NO_ERROR;
+    use windows::Win32::System::Services::SERVICE_CONTROL_INTERROGATE;
+    use windows::Win32::System::Services::SERVICE_CONTROL_SHUTDOWN;
+    use windows::Win32::System::Services::SERVICE_CONTROL_STOP;
+    use windows::Win32::System::Services::SERVICE_STOP_PENDING;
+
+    if control == SERVICE_CONTROL_STOP || control == SERVICE_CONTROL_SHUTDOWN {
+        if let Ok(guard) = SERVICE_CTX.lock()
+            && let Some(ctx) = guard.as_ref()
+        {
+            let raw = ctx
+                .status_handle_raw
+                .load(std::sync::atomic::Ordering::Acquire);
+            if raw != 0 {
+                let handle = windows::Win32::System::Services::SERVICE_STATUS_HANDLE(
+                    raw as *mut std::ffi::c_void,
+                );
+                set_scm_state(handle, SERVICE_STOP_PENDING, 0);
+            }
+            ctx.cancel_token
+                .request_cancel("Windows Service stop requested");
+        }
+        return NO_ERROR.0;
+    }
+    if control == SERVICE_CONTROL_INTERROGATE {
+        return NO_ERROR.0;
+    }
+    NO_ERROR.0
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows::core::PWSTR) {
+    use windows::Win32::System::Services::RegisterServiceCtrlHandlerExW;
+    use windows::Win32::System::Services::SERVICE_ACCEPT_SHUTDOWN;
+    use windows::Win32::System::Services::SERVICE_ACCEPT_STOP;
+    use windows::Win32::System::Services::SERVICE_RUNNING;
+    use windows::Win32::System::Services::SERVICE_START_PENDING;
+    use windows::Win32::System::Services::SERVICE_STOPPED;
+    use windows::core::PCWSTR;
+
+    let ctx = {
+        let Ok(guard) = SERVICE_CTX.lock() else {
+            return;
+        };
+        guard.clone()
+    };
+    let Some(ctx) = ctx else {
+        return;
+    };
+
+    let name_w = to_wide_null(&ctx.service_name);
+    // SAFETY: Registering our control handler with SCM for `ctx.service_name`.
+    let Ok(handle) = (unsafe {
+        RegisterServiceCtrlHandlerExW(
+            PCWSTR(name_w.as_ptr()),
+            Some(service_ctrl_handler),
+            None,
+        )
+    }) else {
+        return;
+    };
+
+    ctx.status_handle_raw
+        .store(handle.0 as usize, std::sync::atomic::Ordering::Release);
+
+    set_scm_state(handle, SERVICE_START_PENDING, 0);
+    set_scm_state(
+        handle,
+        SERVICE_RUNNING,
+        SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN,
+    );
+
+    let _ = ctx.cancel_token.with_scope(|scope| {
+        run_etw_monitor(&ctx.config, ctx.incidents_path.clone(), &scope)
+    });
+
+    set_scm_state(handle, SERVICE_STOPPED, 0);
+}
+
+#[cfg(windows)]
+fn run_as_windows_service_windows(
+    service_name: String,
+    config: SpeedbumpConfigV1,
+    incidents_path: PathBuf,
+) -> Result<()> {
+    use eyre::Context;
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use windows::Win32::System::Services::SERVICE_TABLE_ENTRYW;
+    use windows::Win32::System::Services::StartServiceCtrlDispatcherW;
+    use windows::core::PWSTR;
+
+    let mut name_w = to_wide_null(&service_name);
+    let ctx = Arc::new(ActiveServiceContext {
+        service_name,
+        config,
+        incidents_path,
+        cancel_token: CancellationToken::new(),
+        status_handle_raw: std::sync::atomic::AtomicUsize::new(0),
+    });
+
+    {
+        let mut guard = SERVICE_CTX
+            .lock()
+            .map_err(|_| eyre::eyre!("service context mutex poisoned"))?;
+        *guard = Some(ctx);
+    }
+
+    let table = [
+        SERVICE_TABLE_ENTRYW {
+            lpServiceName: PWSTR(name_w.as_mut_ptr()),
+            lpServiceProc: Some(service_main),
+        },
+        SERVICE_TABLE_ENTRYW::default(),
+    ];
+
+    // SAFETY: `table` is null-terminated and `name_w` lives until `StartServiceCtrlDispatcherW` returns.
+    let res = unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) }
+        .wrap_err("StartServiceCtrlDispatcherW failed (use `watch` without `--service` when running interactively)");
+
+    if let Ok(mut guard) = SERVICE_CTX.lock() {
+        *guard = None;
+    }
+    res
 }

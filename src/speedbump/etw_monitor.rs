@@ -214,12 +214,13 @@ unsafe extern "system" fn etw_event_callback(
     let rec = unsafe { &*record };
     let event_id = rec.EventHeader.EventDescriptor.Id;
     // Microsoft-Windows-Kernel-File destructive event IDs:
-    // 11 = NameDelete, 26 = DeletePath, 27 = RenamePath, 28 = SetLinkPath, 30 = CreateNewFile
+    // 11 = NameDelete, 26 = DeletePath, 27 = RenamePath, 28 = SetLinkPath, 35 = SetDelete
     let operation = match event_id {
         11 => "NameDelete",
         26 => "DeletePath",
         27 => "RenamePath",
         28 => "SetLinkPath",
+        35 => "SetDelete",
         _ => return,
     };
 
@@ -279,8 +280,8 @@ fn run_etw_monitor_windows(
 
     // Microsoft-Windows-Kernel-File provider GUID: {EDD08927-9CC4-4E65-B970-C2560FB5C289}
     const KERNEL_FILE_PROVIDER: GUID = GUID::from_u128(0xedd0_8927_9cc4_4e65_b970_c256_0fb5_c289);
-    // Keywords: FILENAME (0x10) | DELETE_PATH (0x200) | RENAME_SETLINK_PATH (0x400)
-    const DESTRUCTIVE_KEYWORDS: u64 = 0x0010 | 0x0200 | 0x0400;
+    // Keywords: FILENAME (0x10) | DELETE_PATH (0x200) | RENAME_SETLINK_PATH (0x400) | CREATE_NEW_FILE (0x1000) | SET_DELETE (0x2000)
+    const DESTRUCTIVE_KEYWORDS: u64 = 0x0010 | 0x0200 | 0x0400 | 0x2000;
     const SESSION_NAME: &str = "TeamySpeedbumpEtw";
 
     let mut ramp_prefixes = Vec::new();

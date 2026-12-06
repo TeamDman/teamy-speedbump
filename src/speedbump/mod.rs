@@ -38,6 +38,7 @@ pub use windows_service::ServiceOperationReport;
 pub use windows_service::WindowsServiceStatus;
 pub use windows_service::install_service;
 pub use windows_service::query_service_status;
+pub use windows_service::run_as_windows_service;
 pub use windows_service::start_service;
 pub use windows_service::stop_service;
 pub use windows_service::uninstall_service;

@@ -1,4 +1,5 @@
 use crate::cli::output::CliOutput;
+use crate::speedbump::IncidentStoreV1;
 use crate::speedbump::SpeedbumpConfigV1;
 use crate::speedbump::install_service;
 use crate::speedbump::query_service_status;
@@ -46,8 +47,11 @@ impl ServiceArgs {
     pub fn invoke(self) -> eyre::Result<CliOutput> {
         let cfg_path = SpeedbumpConfigV1::default_path()?;
         let cfg = SpeedbumpConfigV1::load_or_default(&cfg_path)?;
+        let incidents_path = IncidentStoreV1::default_path()?;
         let report = match self.command {
-            ServiceCommand::Install(args) => install_service(&cfg.service_name, args.force)?,
+            ServiceCommand::Install(args) => {
+                install_service(&cfg.service_name, &cfg_path, &incidents_path, args.force)?
+            }
             ServiceCommand::Uninstall => uninstall_service(&cfg.service_name)?,
             ServiceCommand::Start => start_service(&cfg.service_name)?,
             ServiceCommand::Stop => stop_service(&cfg.service_name)?,
