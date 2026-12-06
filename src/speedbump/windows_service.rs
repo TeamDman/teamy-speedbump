@@ -188,9 +188,10 @@ fn install_service_windows(
     }
 
     let exe = current_exe().wrap_err("failed to resolve current executable path")?;
+    let staged_exe = stage_hardened_service_binary(&exe)?;
     let bin_cmd = format!(
         "\"{}\" watch --service --config \"{}\" --incidents \"{}\"",
-        exe.display(),
+        staged_exe.display(),
         config_path.display(),
         incidents_path.display()
     );
@@ -508,7 +509,6 @@ fn run_as_windows_service_windows(
 ) -> Result<()> {
     use eyre::Context;
     use std::sync::Arc;
-    use std::sync::Mutex;
     use windows::Win32::System::Services::SERVICE_TABLE_ENTRYW;
     use windows::Win32::System::Services::StartServiceCtrlDispatcherW;
     use windows::core::PWSTR;
@@ -545,4 +545,38 @@ fn run_as_windows_service_windows(
         *guard = None;
     }
     res
+}
+
+/// Copy the service executable into a UAC-protected `Program Files` directory so
+/// `LocalSystem` never executes a binary from a user-writable folder like `CARGO_HOME\bin`.
+#[cfg(windows)]
+fn stage_hardened_service_binary(current_exe: &Path) -> Result<PathBuf> {
+    use eyre::Context;
+    use std::env;
+    use std::fs;
+
+    let program_files = env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
+    let install_dir = PathBuf::from(program_files).join("TeamySpeedbump");
+    fs::create_dir_all(&install_dir).with_context(|| {
+        format!(
+            "failed to create hardened service directory '{}'",
+            install_dir.display()
+        )
+    })?;
+    let target_exe = install_dir.join("teamy-speedbump.exe");
+    let same_path = current_exe
+        .canonicalize()
+        .ok()
+        .zip(target_exe.canonicalize().ok())
+        .is_some_and(|(a, b)| a == b);
+    if !same_path {
+        fs::copy(current_exe, &target_exe).with_context(|| {
+            format!(
+                "failed to stage hardened service binary from '{}' to '{}'",
+                current_exe.display(),
+                target_exe.display()
+            )
+        })?;
+    }
+    Ok(target_exe)
 }

@@ -29,7 +29,55 @@ pub struct RampEnsureReport {
     pub already_present: u32,
 }
 
+/// Read-only integrity report for a single speedbump canary ramp.
+#[derive(Facet, Clone, Debug, PartialEq, Eq)]
+pub struct RampIntegrityReport {
+    pub root: ProtectedRootPath,
+    pub ramp_path: SpeedbumpRampPath,
+    pub target_file_count: u32,
+    pub present_file_count: u32,
+    pub missing_file_count: u32,
+    pub intact: bool,
+}
+
 impl RampEnsureRequest {
+    /// Inspect ramp integrity read-only without creating or modifying any files.
+    ///
+    /// # Errors
+    /// Returns an error if the root cannot be resolved or cancellation occurs.
+    pub fn check_integrity(&self, cancellation: &CancellationScope) -> Result<RampIntegrityReport> {
+        let root = self
+            .root
+            .canonicalize_existing()
+            .unwrap_or_else(|_| self.root.clone());
+        let ramp_path = root.ramp_dir(&self.ramp_name);
+        let buckets = self.file_count.clamp(1, BUCKET_COUNT);
+        let mut present_file_count: u32 = 0;
+
+        for idx in 0..self.file_count {
+            if idx % 256 == 0 {
+                cancellation.bail_if_cancelled()?;
+            }
+            let bucket = idx % buckets;
+            let file_path = ramp_path
+                .as_path()
+                .join(format!("b{bucket:02}"))
+                .join(format!("c{idx:05}.tmp"));
+            if file_path.exists() {
+                present_file_count = present_file_count.saturating_add(1);
+            }
+        }
+
+        let missing_file_count = self.file_count.saturating_sub(present_file_count);
+        Ok(RampIntegrityReport {
+            root,
+            ramp_path,
+            target_file_count: self.file_count,
+            present_file_count,
+            missing_file_count,
+            intact: missing_file_count == 0,
+        })
+    }
     /// Ensure `<root>/<ramp_name>` exists, is marked hidden on Windows, and contains `file_count`
     /// tiny canary files distributed across 100 subfolders (`b00`..`b99`).
     ///

@@ -26,6 +26,7 @@ pub use process_control::terminate_process_tree;
 pub use protected_root_path::ProtectedRootPath;
 pub use ramp_ensure_request::RampEnsureReport;
 pub use ramp_ensure_request::RampEnsureRequest;
+pub use ramp_ensure_request::RampIntegrityReport;
 pub use response_action::ResponseAction;
 pub use speedbump_config_v1::DEFAULT_FILE_COUNT;
 pub use speedbump_config_v1::DEFAULT_RAMP_NAME;

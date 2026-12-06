@@ -66,6 +66,19 @@ fn ramp_ensure_creates_alphabetically_first_hidden_ramp_idempotently() {
             let second = req.execute(&scope)?;
             assert_eq!(second.created_this_run, 0);
             assert_eq!(second.already_present, 250);
+
+            // Read-only integrity check reports 250/250 intact, then detects 1 missing without recreating it.
+            let intact = req.check_integrity(&scope)?;
+            assert!(intact.intact);
+            assert_eq!(intact.present_file_count, 250);
+            assert_eq!(intact.missing_file_count, 0);
+
+            fs::remove_file(first.ramp_path.as_path().join("b00/c00000.tmp"))?;
+            let damaged = req.check_integrity(&scope)?;
+            assert!(!damaged.intact);
+            assert_eq!(damaged.present_file_count, 249);
+            assert_eq!(damaged.missing_file_count, 1);
+            assert!(!first.ramp_path.as_path().join("b00/c00000.tmp").exists());
             Ok(())
         })
         .unwrap();

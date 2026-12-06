@@ -327,6 +327,10 @@ fn run_etw_monitor_windows(
             (*ptr).Wnode.BufferSize = u32::try_from(buf.len() * 8).unwrap_or(0);
             (*ptr).Wnode.Flags = WNODE_FLAG_TRACED_GUID;
             (*ptr).Wnode.ClientContext = 1;
+            (*ptr).BufferSize = 4; // 4 KiB buffers for low-latency real-time delivery
+            (*ptr).MinimumBuffers = 8;
+            (*ptr).MaximumBuffers = 64;
+            (*ptr).FlushTimer = 1; // 1-second maximum flush ceiling
             (*ptr).LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
             (*ptr).LoggerNameOffset = u32::try_from(size_of::<EVENT_TRACE_PROPERTIES>()).unwrap_or(0);
         }

@@ -7,6 +7,7 @@ pub mod home;
 pub mod incident;
 pub mod output;
 pub mod service;
+pub mod status;
 pub mod test_ramp;
 pub mod watch;
 
@@ -18,6 +19,7 @@ use crate::cli::home::HomeArgs;
 use crate::cli::incident::IncidentArgs;
 use crate::cli::output::CliOutput;
 use crate::cli::service::ServiceArgs;
+use crate::cli::status::StatusArgs;
 use crate::cli::test_ramp::TestRampArgs;
 use crate::cli::watch::WatchArgs;
 use arbitrary::Arbitrary;
@@ -68,6 +70,8 @@ impl Cli {
 #[facet(rename_all = "kebab-case")]
 #[repr(u8)]
 pub enum Command {
+    /// Show read-only service state, active suspended incidents, and ramp integrity.
+    Status(StatusArgs),
     /// Manage speedbump configuration (protected roots, ramp size, response action).
     Config(ConfigArgs),
     /// Ensure sacrificial `!000-speedbump` canary ramps exist and are populated.
@@ -92,6 +96,7 @@ impl Command {
     /// This function will return an error if the subcommand fails.
     pub async fn invoke(self, cancellation: &CancellationScope) -> eyre::Result<CliOutput> {
         match self {
+            Command::Status(args) => args.invoke(cancellation),
             Command::Config(args) => args.invoke(),
             Command::Ensure(args) => args.invoke(cancellation),
             Command::Watch(args) => args.invoke(cancellation),
