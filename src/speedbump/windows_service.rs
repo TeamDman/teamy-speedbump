@@ -632,7 +632,6 @@ fn stage_hardened_service_binary(current_exe: &Path) -> Result<PathBuf> {
 
 #[cfg(windows)]
 fn is_elevated_windows() -> bool {
-    use std::mem::size_of;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Security::GetTokenInformation;
     use windows::Win32::Security::TOKEN_ELEVATION;
