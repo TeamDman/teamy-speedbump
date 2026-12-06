@@ -213,6 +213,11 @@ fn map_state(raw: u32) -> WindowsServiceStatus {
 }
 
 #[cfg(windows)]
+const SERVICE_DISPLAY_NAME: &str = "Teamy Speedbump Tripwire";
+#[cfg(windows)]
+const SERVICE_DESCRIPTION: &str = "Monitors sacrificial speedbump canary ramps via Windows ETW and suspends or terminates runaway processes attempting bulk recursive deletion of protected directories.";
+
+#[cfg(windows)]
 fn install_service_windows(
     service_name: &str,
     config_path: &Path,
@@ -221,15 +226,19 @@ fn install_service_windows(
 ) -> Result<ServiceOperationReport> {
     use eyre::Context;
     use std::env::current_exe;
+    use windows::Win32::System::Services::ChangeServiceConfig2W;
     use windows::Win32::System::Services::CloseServiceHandle;
     use windows::Win32::System::Services::CreateServiceW;
     use windows::Win32::System::Services::OpenSCManagerW;
     use windows::Win32::System::Services::SC_MANAGER_CREATE_SERVICE;
     use windows::Win32::System::Services::SERVICE_ALL_ACCESS;
     use windows::Win32::System::Services::SERVICE_AUTO_START;
+    use windows::Win32::System::Services::SERVICE_CONFIG_DESCRIPTION;
+    use windows::Win32::System::Services::SERVICE_DESCRIPTIONW;
     use windows::Win32::System::Services::SERVICE_ERROR_NORMAL;
     use windows::Win32::System::Services::SERVICE_WIN32_OWN_PROCESS;
     use windows::core::PCWSTR;
+    use windows::core::PWSTR;
 
     if force && query_service_status_windows(service_name)?.status != WindowsServiceStatus::NotInstalled {
         let _ = stop_service_windows(service_name);
@@ -245,7 +254,8 @@ fn install_service_windows(
         incidents_path.display()
     );
     let name_w = to_wide_null(service_name);
-    let display_w = to_wide_null("Teamy Speedbump Tripwire");
+    let display_w = to_wide_null(SERVICE_DISPLAY_NAME);
+    let mut description_w = to_wide_null(SERVICE_DESCRIPTION);
     let bin_w = to_wide_null(&bin_cmd);
 
     // SAFETY: Opening local Service Control Manager with `SC_MANAGER_CREATE_SERVICE`.
@@ -274,8 +284,21 @@ fn install_service_windows(
     let _ = unsafe { CloseServiceHandle(scm) };
 
     let svc = create_res.with_context(|| format!("failed to create Windows Service '{service_name}'"))?;
+    let desc = SERVICE_DESCRIPTIONW {
+        lpDescription: PWSTR(description_w.as_mut_ptr()),
+    };
+    // SAFETY: `svc` is a valid service handle opened with `SERVICE_ALL_ACCESS` and `desc` points to
+    // a valid null-terminated UTF-16 buffer for the duration of the call.
+    let desc_res = unsafe {
+        ChangeServiceConfig2W(
+            svc,
+            SERVICE_CONFIG_DESCRIPTION,
+            Some((&raw const desc).cast()),
+        )
+    };
     // SAFETY: Closing newly created service handle.
     let _ = unsafe { CloseServiceHandle(svc) };
+    desc_res.with_context(|| format!("failed to set description for Windows Service '{service_name}'"))?;
 
     Ok(ServiceOperationReport {
         service_name: service_name.to_string(),
