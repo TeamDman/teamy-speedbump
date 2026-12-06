@@ -3,6 +3,7 @@
 
 mod etw_monitor;
 mod incident_record;
+mod notifications;
 mod process_control;
 mod protected_root_path;
 mod ramp_ensure_request;
@@ -17,6 +18,12 @@ pub use incident_record::INCIDENT_STORE_V1;
 pub use incident_record::IncidentRecord;
 pub use incident_record::IncidentStatus;
 pub use incident_record::IncidentStoreV1;
+pub use notifications::PROTOCOL_SCHEME;
+pub use notifications::dispatch_toast_to_active_user_session;
+pub use notifications::open_incident_in_terminal;
+pub use notifications::parse_incident_uri;
+pub use notifications::register_uri_protocol;
+pub use notifications::show_windows_toast;
 pub use process_control::ProcessDetails;
 pub use process_control::collect_process_tree;
 pub use process_control::inspect_process;

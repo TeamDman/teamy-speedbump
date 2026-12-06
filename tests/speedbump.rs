@@ -143,3 +143,13 @@ fn process_tree_suspend_resume_and_terminate_works_on_child() {
 
     let _ = child.wait();
 }
+
+#[test]
+fn incident_uri_parsing_roundtrip() {
+    use teamy_speedbump::speedbump::parse_incident_uri;
+
+    assert_eq!(parse_incident_uri("teamy-speedbump://incident/27").unwrap(), 27);
+    assert_eq!(parse_incident_uri("teamy-speedbump://incident/42/").unwrap(), 42);
+    assert!(parse_incident_uri("teamy-speedbump://other/1").is_err());
+    assert!(parse_incident_uri("teamy-speedbump://incident/abc").is_err());
+}

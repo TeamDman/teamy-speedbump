@@ -1,6 +1,7 @@
 use super::incident_record::IncidentRecord;
 use super::incident_record::IncidentStatus;
 use super::incident_record::IncidentStoreV1;
+use super::notifications::dispatch_toast_to_active_user_session;
 use super::process_control::inspect_process;
 use super::process_control::suspend_process_tree;
 use super::process_control::terminate_process_tree;
@@ -146,6 +147,8 @@ impl MonitorRuntimeState {
             let saved = store.push(record);
             if let Err(err) = store.save_single_incident(&self.incidents_path, saved) {
                 tracing::error!(error = %err, "Failed to persist per-incident record");
+            } else {
+                dispatch_toast_to_active_user_session(saved, &self.incidents_path);
             }
         }
     }
